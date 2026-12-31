@@ -1,0 +1,89 @@
+name: Build Eve APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v3
+        with: {gradle-version: '8.7'}
+      - name: Create Eve app
+        run: |
+          mkdir -p app/src/main/java/com/eve/assistant app/src/main/res/values
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Eve"
+          include ":app"
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.eve.assistant'
+            compileSdk 34
+            defaultConfig { applicationId 'com.eve.assistant'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.CALL_PHONE"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <application android:label="Eve" android:theme="@android:style/Theme.Material.Light">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/eve/assistant/MainActivity.java <<'EOF'
+          package com.eve.assistant;
+          import android.app.Activity; import android.content.*; import android.database.Cursor;
+          import android.net.Uri; import android.os.Bundle; import android.provider.ContactsContract;
+          import android.speech.*; import android.speech.tts.TextToSpeech; import android.widget.*;
+          import java.util.*;
+          public class MainActivity extends Activity {
+            TextView log; TextToSpeech tts; Map<String,String> contacts=new HashMap<>();
+            protected void onCreate(Bundle b){ super.onCreate(b);
+              LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(40,40,40,40);
+              TextView title=new TextView(this); title.setText("Eve - V1 Calls"); title.setTextSize(28); l.addView(title);
+              Button talk=new Button(this); talk.setText("TALK TO EVE: say Call Dad"); l.addView(talk);
+              log=new TextView(this); log.setTextSize(18); l.addView(log); setContentView(l);
+              tts=new TextToSpeech(this,s->{});
+              requestPermissions(new String[]{"android.permission.READ_CONTACTS","android.permission.CALL_PHONE","android.permission.RECORD_AUDIO"},1);
+              talk.setOnClickListener(v->listen());
+            }
+            void loadContacts(){ contacts.clear();
+              Cursor c=getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null);
+              if(c!=null){ while(c.moveToNext()) contacts.put(c.getString(0).toLowerCase(),c.getString(1)); c.close(); }
+              log.setText("Eve scanned "+contacts.size()+" contacts.\nTap talk and say: Call [name]");
+            }
+            public void onRequestPermissionsResult(int r,String[] p,int[] g){ loadContacts(); }
+            void listen(){ Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_PROMPT,"Say: Call Dad"); startActivityForResult(i,2); }
+            protected void onActivityResult(int r,int code,Intent d){ super.onActivityResult(r,code,d);
+              if(r==2&&code==RESULT_OK&&d!=null){ String said=d.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0).toLowerCase();
+                log.setText("You said: "+said);
+                if(said.startsWith("call ")){ String name=said.substring(5).trim(); call(name); }
+                else speak("Say call, then a name boss");
+              } }
+            void call(String name){ String best=null,number=null;
+              for(String k:contacts.keySet()) if(k.contains(name)||name.contains(k)){best=k;number=contacts.get(k);break;}
+              if(number==null){ speak("I did not find "+name); log.append("\nNot found: "+name); return; }
+              speak("Calling "+best);
+              startActivity(new Intent(Intent.ACTION_CALL,Uri.parse("tel:"+number)));
+            }
+            void speak(String s){ if(tts!=null) tts.speak(s,TextToSpeech.QUEUE_FLUSH,null,"eve"); }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: Eve-APK, path: app/build/outputs/apk/debug/app-debug.apk}
